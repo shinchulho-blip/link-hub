@@ -23,7 +23,11 @@
   .tabs { display: flex; gap: 4px; height: 100%; }
   .tab { border: 0; background: none; padding: 0 14px; cursor: pointer; color: var(--sub); border-bottom: 2px solid transparent; font-weight: 600; }
   .tab.on { color: var(--brand); border-bottom-color: var(--brand); }
-  .count { margin-left: auto; color: var(--sub); font-size: 13px; white-space: nowrap; }
+  .count { margin-left: auto; color: var(--sub); font-size: 13px; white-space: nowrap; display: flex; align-items: center; gap: 10px; }
+  .syncbtn { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; color: var(--sub); white-space: nowrap; }
+  .syncbtn.ok { color: #047857; border-color: #a7f3d0; background: #ecfdf5; }
+  .syncbtn.err { color: var(--danger); border-color: #fecaca; background: #fef2f2; }
+  .syncbtn.busy .ic { display: inline-block; animation: spin 1s linear infinite; }
   main { max-width: 1100px; margin: 0 auto; padding: 20px; }
   .view { display: none; } .view.on { display: block; }
 
@@ -115,7 +119,7 @@
   @keyframes spin { to { transform: rotate(360deg); } }
 
   @media (max-width: 640px) {
-    .bar { gap: 10px; padding: 0 12px; } .count { display: none; }
+    .bar { gap: 10px; padding: 0 12px; } #count, .syncbtn .lb { display: none; } .tab { padding: 0 10px; }
     main { padding: 12px; } .row2 { grid-template-columns: 1fr; }
     .grid { grid-template-columns: 1fr; }
   }
@@ -130,7 +134,7 @@
       <button class="tab" data-view="form">등록</button>
       <button class="tab" data-view="manage">관리</button>
     </nav>
-    <div class="count" id="count"></div>
+    <div class="count"><span id="count"></span><button class="syncbtn" id="syncBtn"><span class="ic">💾</span> <span class="lb">이 기기에만 저장</span></button></div>
   </div>
 </header>
 
@@ -223,11 +227,37 @@
       </div>
     </div>
 
+    <div class="panel" id="syncPanel">
+      <h3>☁️ 기기 동기화 <a id="sheetLink" href="#" style="display:none;margin-left:auto;font-size:12px;font-weight:400;color:var(--brand)">원본 시트 열기 ↗</a></h3>
+      <div id="syncOff">
+        <div class="muted" style="font-size:13px;line-height:1.6">
+          지금은 링크가 <b>이 기기에만</b> 저장돼요. 내 구글 시트에 연결하면 PC·폰 어디서 열어도 같은 목록이 보여요.
+          (<a href="https://github.com/shinchulho-blip/link-hub/blob/main/apps-script/README.md" style="color:var(--brand)">구글 시트 준비 방법</a>)
+        </div>
+        <div class="row2" style="margin-top:10px">
+          <input class="input" id="syncUrl" placeholder="웹앱 URL  https://script.google.com/macros/s/…/exec" autocomplete="off">
+          <input class="input" id="syncKey" placeholder="비밀 키" autocomplete="off">
+        </div>
+        <button class="btn sm primary" id="syncConnect">연결하기</button>
+        <span class="muted" style="font-size:12px;margin-left:6px">이 기기에 있던 링크는 시트로 자동으로 옮겨져요.</span>
+      </div>
+      <div id="syncOn" hidden>
+        <div class="muted" style="font-size:13px;line-height:1.6">
+          구글 시트와 연결돼 있어요. 폰 같은 다른 기기에서는 아래 <b>연결 링크</b>를 한 번만 열면 같은 목록이 보여요.<br>
+          ⚠️ 연결 링크에는 비밀 키가 들어 있어요. <b>나에게만</b> 보내세요 (예: 카카오톡 나와의 채팅).
+        </div>
+        <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">
+          <button class="btn sm primary" id="syncCopyLink">🔗 다른 기기 연결 링크 복사</button>
+          <button class="btn sm" id="syncRefresh">↻ 지금 새로고침</button>
+          <button class="btn sm danger" id="syncDisconnect">이 기기 연결 끊기</button>
+        </div>
+      </div>
+    </div>
+
     <div class="panel">
       <h3>백업</h3>
       <div class="muted" style="font-size:13px;line-height:1.6">
-        링크 데이터는 서버가 아니라 <b>이 브라우저에만</b> 저장돼요. 다른 사람은 이 사이트에 들어와도 내 목록을 볼 수 없어요.<br>
-        브라우저 기록을 지우거나 다른 PC에서 쓰려면 백업 파일로 옮겨 주세요. <span id="backupInfo"></span>
+        <span id="backupDesc"></span> <span id="backupInfo"></span>
       </div>
       <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">
         <button class="btn sm primary" id="btnExport">⬇ 백업 파일 내보내기</button>
@@ -404,11 +434,120 @@ const api = {
     return db;
   }
 };
-function call(fn, ...args) {
-  return new Promise((resolve, reject) => {
-    try { resolve(JSON.parse(JSON.stringify(api[fn](...args)))); } catch (e) { reject(e); }
-  });
+/* ── 기기 동기화: 내 구글 시트(Apps Script 웹앱)를 저장소로 사용 ── */
+const SYNC_KEY = 'linkhub.sync';
+const sync = {
+  get() { try { const c = JSON.parse(localStorage.getItem(SYNC_KEY)); return c && c.url && c.key ? c : null; } catch (e) { return null; } },
+  set(c) { c ? localStorage.setItem(SYNC_KEY, JSON.stringify(c)) : localStorage.removeItem(SYNC_KEY); }
+};
+class SyncError extends Error {}
+async function remote(cfg, fn, args) {
+  let res, body;
+  try {
+    // text/plain으로 보내야 브라우저 사전 검사(CORS preflight) 없이 Apps Script에 바로 전달됨
+    res = await fetch(cfg.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: cfg.key, fn, args }) });
+  } catch (e) {
+    throw new SyncError('구글 시트에 연결하지 못했어요. 인터넷 연결, 웹앱 URL, 배포 액세스("모든 사용자")를 확인해 주세요.');
+  }
+  try { body = await res.json(); } catch (e) {
+    throw new SyncError('웹앱 응답을 읽지 못했어요. 배포할 때 액세스를 "모든 사용자"로 했는지 확인해 주세요.');
+  }
+  if (!body.ok) {
+    if (body.error === 'UNAUTHORIZED') throw new SyncError('비밀 키가 맞지 않아요. 관리 > 기기 동기화에서 다시 연결해 주세요.');
+    throw new Error(body.error);
+  }
+  return body.data;
 }
+async function call(fn, ...args) {
+  const cfg = sync.get();
+  if (!cfg) return JSON.parse(JSON.stringify(api[fn](...args)));
+  try {
+    const data = await remote(cfg, fn, args);
+    if (data && Array.isArray(data.links)) {
+      store.save({ links: data.links, categories: data.categories, sheetUrl: data.sheetUrl }); // 오프라인에서도 볼 수 있게 보관
+      setSyncStatus('ok');
+    }
+    return data;
+  } catch (e) {
+    if (e instanceof SyncError) setSyncStatus('err');
+    throw e;
+  }
+}
+function setSyncStatus(st) {
+  const b = $('#syncBtn'); if (!b) return;
+  const map = {
+    local: ['💾', '이 기기에만 저장', '클릭하면 기기 동기화 설정으로 이동'],
+    busy: ['↻', '불러오는 중', ''],
+    ok: ['☁️', '동기화됨', '클릭하면 최신 목록을 다시 불러와요'],
+    err: ['⚠️', '동기화 오류', '클릭해서 다시 시도']
+  }[st];
+  b.className = 'syncbtn ' + st;
+  b.innerHTML = `<span class="ic">${map[0]}</span> <span class="lb">${map[1]}</span>`;
+  b.title = map[2];
+  state.syncStatus = st;
+  if (st === 'ok') state.lastSyncAt = Date.now();
+}
+let refreshing = false;
+async function refresh(quiet) {
+  if (!sync.get() || refreshing) return;
+  refreshing = true; setSyncStatus('busy');
+  try { applyData(await call('getData')); if (!quiet) toast('최신 목록을 불러왔어요'); }
+  catch (e) { setSyncStatus('err'); if (!quiet) toast(e.message, true); }
+  finally { refreshing = false; }
+}
+async function connectSync(url, key) {
+  url = String(url || '').trim(); key = String(key || '').trim();
+  if (!/^https:\/\/script\.google(usercontent)?\.com\/\S+/.test(url)) throw new Error('웹앱 URL은 https://script.google.com/macros/s/…/exec 형태예요.');
+  if (!key) throw new Error('비밀 키를 입력해 주세요.');
+  const cfg = { url, key };
+  const local = sync.get() ? { links: [] } : store.load(); // 처음 연결할 때만 이 기기 링크를 올림
+  showLoading(true);
+  try {
+    let data = await remote(cfg, 'getData', []);
+    const have = new Set(data.links.map(l => urlKey(l.url)));
+    const toUpload = local.links.filter(l => !have.has(urlKey(l.url)));
+    let msg = '구글 시트와 연결했어요';
+    if (toUpload.length) {
+      data = await remote(cfg, 'importData', [{ categories: local.categories, links: toUpload }]);
+      msg += ` · 이 기기의 링크 ${data.importResult.added}개를 시트로 옮겼어요`;
+    }
+    sync.set(cfg);
+    store.save({ links: data.links, categories: data.categories, sheetUrl: data.sheetUrl });
+    applyData(data); setSyncStatus('ok'); toast(msg);
+  } finally { showLoading(false); }
+}
+function renderSyncPanel() {
+  const on = !!sync.get();
+  $('#syncOff').hidden = on; $('#syncOn').hidden = !on;
+  $('#sheetLink').style.display = on && state.sheetUrl ? '' : 'none';
+  $('#sheetLink').href = state.sheetUrl || '#';
+  $('#backupDesc').textContent = on
+    ? '링크는 구글 시트에 저장돼서 따로 백업하지 않아도 돼요. 필요하면 파일로도 받아둘 수 있어요.'
+    : '링크가 이 브라우저에만 저장돼 있어요. 브라우저 기록을 지우기 전에는 백업 파일로 받아두세요.';
+}
+$('#syncBtn').addEventListener('click', () => {
+  if (sync.get()) refresh(false); else { switchView('manage'); $('#syncPanel').scrollIntoView(); $('#syncUrl').focus(); }
+});
+$('#syncConnect').addEventListener('click', async () => {
+  try { await connectSync($('#syncUrl').value, $('#syncKey').value); $('#syncUrl').value = ''; $('#syncKey').value = ''; }
+  catch (e) { toast(e.message, true); }
+});
+$('#syncCopyLink').addEventListener('click', () => {
+  const c = sync.get(); if (!c) return;
+  const link = location.origin + location.pathname + '#connect=' + encodeURIComponent(btoa(JSON.stringify({ u: c.url, k: c.key })));
+  copyText(link);
+  toast('연결 링크를 복사했어요. 나에게만 보내서 폰에서 열어주세요');
+});
+$('#syncRefresh').addEventListener('click', () => refresh(false));
+$('#syncDisconnect').addEventListener('click', () => {
+  if (!confirm('이 기기의 동기화를 끊을까요?\n지금 목록은 이 기기에 그대로 남고, 구글 시트의 데이터도 지워지지 않아요.')) return;
+  sync.set(null); setSyncStatus('local'); renderSyncPanel(); toast('연결을 끊었어요');
+});
+// 폰에서 앱으로 돌아오면(탭 다시 보기) 최신 목록으로 갱신
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && sync.get() && Date.now() - (state.lastSyncAt || 0) > 20000) refresh(true);
+});
+
 
 async function run(fn, args, okMsg) {
   showLoading(true);
@@ -423,7 +562,7 @@ async function run(fn, args, okMsg) {
   } finally { showLoading(false); }
 }
 function applyData(d) {
-  state.links = d.links; state.categories = d.categories;
+  state.links = d.links; state.categories = d.categories; state.sheetUrl = d.sheetUrl || '';
   const ids = new Set(d.links.map(l => l.id));
   state.selected.forEach(id => ids.has(id) || state.selected.delete(id));
   state.mSelected.forEach(id => ids.has(id) || state.mSelected.delete(id));
@@ -734,7 +873,7 @@ $('#list').addEventListener('click', e => {
   if (open) { // 사용 기록 (기다리지 않음)
     if (state.selecting) { e.preventDefault(); toggleSel(id); return; }
     l.clicks++; l.lastOpenedAt = new Date().toISOString();
-    call('recordOpen', id);
+    call('recordOpen', id).catch(() => {});
     return;
   }
   const tag = e.target.closest('[data-tag]');
@@ -898,11 +1037,24 @@ $('#importFile').addEventListener('change', async e => {
 // 다른 탭에서 바꾸면 이 탭도 바로 반영
 window.addEventListener('storage', e => { if (e.key === STORE_KEY) applyData(store.load()); });
 const _renderAll = renderAll;
-renderAll = function () { _renderAll(); renderBackupInfo(); };
+renderAll = function () { _renderAll(); renderBackupInfo(); renderSyncPanel(); };
 
-// 시작
-showLoading(true);
-call('getData').then(applyData).catch(e => toast('불러오기 실패: ' + (e.message || e), true)).finally(() => { showLoading(false); $('#q').focus(); });
+// 시작: 저장된 목록을 먼저 보여주고, 동기화 중이면 시트에서 최신 목록을 가져옴
+(async () => {
+  applyData(store.load());
+  setSyncStatus(sync.get() ? 'busy' : 'local');
+  const m = location.hash.match(/^#connect=(.+)$/);
+  if (m) {
+    history.replaceState(null, '', location.pathname + location.search); // 주소창에서 키 지우기
+    try {
+      const o = JSON.parse(atob(decodeURIComponent(m[1])));
+      await connectSync(o.u, o.k);
+    } catch (e) { toast('연결하지 못했어요: ' + e.message, true); setSyncStatus(sync.get() ? 'err' : 'local'); }
+  } else if (sync.get()) {
+    await refresh(true);
+  }
+  $('#q').focus();
+})();
 </script>
 </body>
 </html>
